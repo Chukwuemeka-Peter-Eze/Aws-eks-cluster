@@ -1,0 +1,25 @@
+# eksctl ClusterConfig
+# Create:  eksctl create cluster -f cluster/eks-cluster.yaml
+# Delete:  eksctl delete cluster -f cluster/eks-cluster.yaml
+#
+# Kubernetes version is intentionally omitted so eksctl uses its current default.
+
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: mongo-eks-cluster
+  region: eu-west-1        
+
+managedNodeGroups:
+  - name: ng-general
+    instanceType: t3.medium
+    desiredCapacity: 2
+    minSize: 1
+    maxSize: 3
+    volumeSize: 20
+    labels:
+      role: general
+    tags:
+      project: aws-eks-cluster
+      managed-by: eksctl

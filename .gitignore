@@ -1,0 +1,12 @@
+# Local / editor
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Never commit real credentials
+*.pem
+*.key
+.env
+secrets-real*.yaml
+kubeconfig*
