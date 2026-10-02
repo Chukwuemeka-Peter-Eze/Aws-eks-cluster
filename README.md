@@ -36,15 +36,15 @@ This repository is a hands-on reference for the core Kubernetes primitives (Depl
 
 ```mermaid
 flowchart LR
-    U[User / Browser] -->|HTTP :8081| ELB[AWS Elastic Load Balancer]
+    U[User / Browser] -->|"HTTP :8081"| ELB[AWS Elastic Load Balancer]
     subgraph EKS["Amazon EKS Cluster"]
         ELB --> MES[Service: mongo-express-service<br/>type LoadBalancer]
         MES --> ME[Deployment: mongo-express<br/>port 8081]
-        ME -->|mongodb://...@mongodb-service:27017| MS[Service: mongodb-service<br/>ClusterIP :27017]
+        ME -->|"mongodb connection :27017"| MS[Service: mongodb-service<br/>ClusterIP :27017]
         MS --> M[Deployment: mongodb-deployment<br/>port 27017]
-        CM[(ConfigMap<br/>mongodb-configmap)] -.database_url.-> ME
-        SEC[(Secret<br/>mongodb-secret)] -.credentials.-> ME
-        SEC -.credentials.-> M
+        CM[(ConfigMap<br/>mongodb-configmap)] -."database_url".-> ME
+        SEC[(Secret<br/>mongodb-secret)] -."credentials".-> ME
+        SEC -."credentials".-> M
     end
 ```
 
