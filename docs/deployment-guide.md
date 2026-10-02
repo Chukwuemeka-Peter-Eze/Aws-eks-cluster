@@ -1,6 +1,6 @@
 # Deployment Guide
 
-A step-by-step walkthrough with a validation check after each stage.
+Step-by-step walkthrough with a validation check after each stage. Every step has a `make` shortcut shown in the README.
 
 ## 1. Prepare your workstation
 
@@ -11,93 +11,79 @@ kubectl version --client
 aws sts get-caller-identity
 ```
 
-All four must succeed. If the last command fails, run `aws configure`.
+All four must succeed. If the last fails, run `aws configure`.
 
-## 2. Create the cluster
+## 2. Validate locally (optional but recommended)
 
 ```bash
-eksctl create cluster -f cluster/eks-cluster.yaml
+pip install yamllint
+make validate
 ```
 
-What happens behind the scenes: eksctl creates CloudFormation stacks for the VPC and subnets, the EKS control plane, IAM roles, and the managed node group.
+This runs the same checks as CI: YAML lint, Kustomize render, and Kubernetes schema validation.
+
+## 3. Create the cluster
+
+```bash
+make cluster      # eksctl create cluster -f cluster/eks-cluster.yaml
+```
+
+eksctl creates CloudFormation stacks for the VPC and subnets, the control plane, the OIDC provider, the IAM role for the EBS CSI driver, the managed node group, and installs the `aws-ebs-csi-driver` add-on.
 
 **Validate**
 
 ```bash
 kubectl get nodes
-kubectl get pods -A
+kubectl get pods -n kube-system | grep ebs-csi
+eksctl get addon --cluster mongo-eks-cluster
 ```
 
-Nodes should be `Ready` and CoreDNS / kube-proxy / aws-node pods `Running`.
+Nodes must be `Ready`, `ebs-csi-controller` and `ebs-csi-node` pods `Running`, and the add-on `ACTIVE`.
 
-## 3. Deploy the Secret and ConfigMap
+## 4. Deploy the stack
 
 ```bash
-kubectl apply -f mongo-secret.yaml
-kubectl apply -f mongo-configmap.yaml
+make deploy       # kubectl apply -k k8s/ + rollout status
+make context      # default namespace -> mongo-app
 ```
+
+What is created, in effect: namespace, `gp3` StorageClass, Secret, ConfigMap, PVC, MongoDB Deployment and Service, Mongo Express Deployment and Service.
 
 **Validate**
 
 ```bash
-kubectl get secret mongodb-secret
-kubectl get configmap mongodb-configmap -o yaml
-```
-
-## 4. Deploy MongoDB
-
-```bash
-kubectl apply -f mongo.yaml
-kubectl rollout status deployment/mongodb-deployment
-```
-
-**Validate**
-
-```bash
-kubectl get pods -l app=mongodb
-kubectl get svc mongodb-service
+kubectl get pvc                              # mongodb-pvc must be Bound
+kubectl get pods                             # both Running, 1/1
 kubectl logs deployment/mongodb-deployment | tail -n 20
+kubectl get svc mongo-express-service -w     # wait for EXTERNAL-IP
 ```
 
-Look for a "Waiting for connections" log line.
+Note: with `WaitForFirstConsumer`, the PVC shows `Pending` until the MongoDB pod is scheduled. That is expected; it should turn `Bound` within about a minute.
 
-## 5. Deploy Mongo Express
+## 5. Access the UI
 
 ```bash
-kubectl apply -f mongo-express.yaml
-kubectl rollout status deployment/mongo-express
+make url
 ```
 
-**Validate**
+Open the printed address. Log in with the basic-auth credentials from the Secret (demo: `admin` / `change-me-now`). For private access: `make port-forward` and browse to `http://localhost:8081`.
+
+## 6. Functional and persistence test
+
+1. In Mongo Express, create database `testdb`, a collection, and a document.
+2. Kill the MongoDB pod:
+   ```bash
+   kubectl delete pod -l app=mongodb
+   kubectl rollout status deployment/mongodb-deployment
+   ```
+3. Refresh the UI. The data must still be present.
+
+This proves the full path (browser, ELB, Mongo Express, MongoDB) and durable storage (PVC, EBS).
+
+## 7. Tear down
 
 ```bash
-kubectl get pods -l app=mongo-express
-kubectl logs deployment/mongo-express | tail -n 20
-kubectl get svc mongo-express-service -w
+make destroy
 ```
 
-Wait until `EXTERNAL-IP` shows a hostname.
-
-## 6. Access the UI
-
-```bash
-kubectl get svc mongo-express-service -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
-```
-
-Browse to `http://<hostname>:8081`.
-
-## 7. Functional test
-
-In Mongo Express, create a database (for example `testdb`) and a collection, then insert a document. This proves the end-to-end path: browser, ELB, Mongo Express, MongoDB.
-
-To demonstrate the persistence limitation honestly:
-
-```bash
-kubectl delete pod -l app=mongodb
-```
-
-After the pod is recreated, the test data will be gone. This is expected without a PVC.
-
-## 8. Tear down
-
-See [Cost and Cleanup](../README.md#cost-and-cleanup). Always delete the Service before the cluster.
+Deletes workloads, the PVC (which deletes the EBS volume under `reclaimPolicy: Delete`) and the load balancer, then the cluster after a typed confirmation. See [Cost and Cleanup](../README.md#cost-and-cleanup).

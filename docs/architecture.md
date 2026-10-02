@@ -2,23 +2,26 @@
 
 ## Overview
 
-Two workloads run in the default namespace of an Amazon EKS cluster:
+Two workloads run in the `mongo-app` namespace of an Amazon EKS cluster:
 
-- **MongoDB**: the data store. Internal only.
-- **Mongo Express**: a web-based admin interface for MongoDB. Public via an AWS load balancer.
+- **MongoDB**: the data store. Internal only, backed by an EBS volume.
+- **Mongo Express**: a web admin UI for MongoDB, exposed through an AWS load balancer.
 
-Shared configuration is externalized into a ConfigMap (non-sensitive) and a Secret (sensitive).
+Configuration is externalized into a ConfigMap (non-sensitive) and a Secret (sensitive). Everything is packaged with Kustomize (`k8s/kustomization.yaml`).
 
 ```mermaid
 flowchart TB
-    Internet((Internet)) --> ELB[AWS ELB]
+    Internet(("Internet")) --> ELB["AWS ELB"]
     subgraph VPC["AWS VPC (created by eksctl)"]
         subgraph EKS["EKS Cluster"]
-            ELB --> SVC1[mongo-express-service<br/>LoadBalancer :8081]
-            SVC1 --> POD1[Pod: mongo-express]
-            POD1 --> SVC2[mongodb-service<br/>ClusterIP :27017]
-            SVC2 --> POD2[Pod: mongodb]
+            ELB --> SVC1["mongo-express-service<br/>LoadBalancer :8081"]
+            SVC1 --> POD1["Pod mongo-express"]
+            POD1 --> SVC2["mongodb-service<br/>ClusterIP :27017"]
+            SVC2 --> POD2["Pod mongodb"]
+            POD2 --> PVC[("PVC mongodb-pvc")]
+            PVC --> SC["StorageClass gp3<br/>ebs.csi.aws.com"]
         end
+        SC --> EBS[("EBS gp3 volume<br/>encrypted, single AZ")]
     end
 ```
 
@@ -26,37 +29,61 @@ flowchart TB
 
 | Resource | Type | Exposure | Notes |
 |----------|------|----------|-------|
-| `mongodb-deployment` | Deployment (1 replica) | Pod network only | Image `mongo`; root user from Secret |
-| `mongodb-service` | Service (ClusterIP) | Cluster-internal | Stable DNS name `mongodb-service:27017` |
-| `mongo-express` | Deployment (1 replica) | Via Service | Image `mongo-express`; port 8081 |
-| `mongo-express-service` | Service (LoadBalancer) | Public | Provisions an AWS ELB; `nodePort: 30000` |
+| `mongo-app` | Namespace | n/a | Pod Security `baseline` enforced |
+| `gp3` | StorageClass | n/a | `ebs.csi.aws.com`, encrypted, `WaitForFirstConsumer`, expandable |
+| `mongodb-pvc` | PersistentVolumeClaim | n/a | 5Gi, `ReadWriteOnce` |
+| `mongodb-deployment` | Deployment (1 replica, `Recreate`) | Pod network only | `mongo:7.0`, probes, resource limits |
+| `mongodb-service` | Service (ClusterIP) | Cluster-internal | DNS `mongodb-service:27017` |
+| `mongo-express` | Deployment (1 replica) | Via Service | `mongo-express:1.0.2`, init container waits for MongoDB |
+| `mongo-express-service` | Service (LoadBalancer) | Public | Provisions an AWS ELB |
 | `mongodb-configmap` | ConfigMap | n/a | `database_url` |
-| `mongodb-secret` | Secret (Opaque) | n/a | Root username and password |
+| `mongodb-secret` | Secret (Opaque) | n/a | Root credentials and UI basic-auth credentials |
 
 ## Decision Log
 
-**Why a ConfigMap for the database URL?**
-The endpoint is environment-specific and non-sensitive. Keeping it out of the Deployment lets the same manifest be reused across environments by changing only the ConfigMap.
+**Persistent storage with EBS via the CSI driver.**
+Without a volume, MongoDB's data lives in the container filesystem and disappears on any restart. EBS gives durable block storage. Current Kubernetes versions on EKS need the EBS CSI driver to provision EBS volumes, so it is installed as a managed EKS add-on in `cluster/eks-cluster.yaml`, with an IAM role bound to its service account through IRSA (`iam.withOIDC` + `wellKnownPolicies.ebsCSIController`).
 
-**Why a Secret for credentials?**
-Separates sensitive values from workload definitions and lets RBAC control who can read them. Note: Secrets are base64-encoded and stored unencrypted in etcd unless envelope encryption (KMS) is enabled on the cluster.
+**`WaitForFirstConsumer` binding.**
+An EBS volume exists in exactly one Availability Zone. Delaying creation until the pod is scheduled guarantees the volume lands in the same AZ as the node that will use it.
 
-**Why ClusterIP for MongoDB?**
-A database should never be directly reachable from outside the cluster. Only Mongo Express, inside the cluster, can reach it through the Service DNS name.
+**`Recreate` deployment strategy.**
+EBS volumes are `ReadWriteOnce`. A default rolling update starts the new pod before stopping the old one, which can leave the new pod waiting forever for a volume still attached to the old one. `Recreate` avoids that deadlock at the cost of brief downtime during updates, acceptable for a single-instance database.
 
-**Why `type: LoadBalancer` for Mongo Express?**
-On EKS this triggers AWS to provision a load balancer automatically, giving a public DNS endpoint with no extra components. It is the simplest option for a lab. For production, prefer the AWS Load Balancer Controller with an Ingress and TLS.
+**Why a Deployment and not a StatefulSet?**
+For a single replica a Deployment plus an explicit PVC is simpler and keeps storage visible as its own file. A MongoDB replica set needs stable identities and per-replica volumes, which is the point to move to a StatefulSet with `volumeClaimTemplates` (see roadmap).
 
-**Why does the URL use `$(VAR)` interpolation?**
-`ME_CONFIG_MONGODB_URL` is assembled from three earlier env vars so no credential is hard-coded in the manifest. Kubernetes only expands references to variables declared above in the same list.
+**`subPath: db` on the data mount.**
+A freshly formatted ext4 volume contains a `lost+found` directory at its root. Mounting a sub-directory keeps it out of MongoDB's data directory.
 
-**Why a managed node group via eksctl?**
-AWS manages node lifecycle and AMI updates, and eksctl creates the VPC, subnets, IAM roles, and node group declaratively from one file.
+**ConfigMap for the database URL, Secret for credentials.**
+Environment-specific, non-sensitive values stay separate from sensitive ones, so RBAC can restrict Secret access independently. Secrets are only base64-encoded, and are stored unencrypted in etcd unless KMS envelope encryption is enabled.
+
+**ClusterIP for MongoDB.**
+A database should never be directly reachable from outside the cluster.
+
+**`type: LoadBalancer` for Mongo Express.**
+Simplest path to a public endpoint on EKS (a Classic ELB by default). Production should prefer the AWS Load Balancer Controller with an Ingress and TLS.
+
+**Init container for startup ordering.**
+`wait-for-mongodb` polls the database port, so Mongo Express never starts against a database that is not yet listening.
+
+**Probes use `tcpSocket` for Mongo Express.**
+With basic auth enabled, `GET /` returns 401, which an `httpGet` probe treats as failure.
+
+**`$(VAR)` interpolation for the connection URL.**
+`ME_CONFIG_MONGODB_URL` is assembled from earlier env vars so no credential is hard-coded. Kubernetes only expands variables declared above in the same list.
+
+**Kustomize.**
+One `kubectl apply -k k8s/` deploys the whole stack, sets the namespace, and applies common labels. It is also the natural base for dev/prod overlays later.
+
+**CI gate.**
+`yamllint` and `kubeconform -strict` catch syntax errors and invalid or misspelled fields before they reach a cluster.
 
 ## Service Discovery
 
-Inside the cluster, `mongodb-service` resolves through CoreDNS to the Service's ClusterIP. The Service's selector `app: mongodb` matches the labels on the MongoDB pod template, which is how traffic reaches the right pod. A mismatch between the Service selector and pod labels is a classic cause of "connection refused" with no obvious error.
+`mongodb-service` resolves through CoreDNS to the Service's ClusterIP. The selector `app: mongodb` must match the pod template labels; a mismatch is a classic cause of "connection refused" with no obvious error. Check with `kubectl get endpoints mongodb-service`.
 
-## Current Limitations
+## Remaining Gaps
 
-See the roadmap table in the [README](../README.md#known-limitations-and-roadmap). The most important: MongoDB has no persistent storage, so data does not survive pod restarts.
+See the roadmap in the [README](../README.md#known-limitations-and-roadmap): high availability, TLS and Ingress, external secret management, NetworkPolicy, backups, GitOps and observability.

@@ -1,56 +1,52 @@
 # Security Notes
+This repo is a lab, hardened where it is cheap to do so. The tables below separate what is implemented from what remains.
 
-This repo is a lab. The items below describe the current posture and what to change before using the pattern in a real environment.
+## Implemented
 
-## Current posture
+| Area | Control |
+|------|---------|
+| Data at rest | Encrypted gp3 EBS volume (`encrypted: "true"`) |
+| Network exposure | MongoDB is ClusterIP only; never reachable from outside the cluster |
+| Isolation | Dedicated `mongo-app` namespace; Pod Security Admission `baseline` enforced |
+| Pod hardening | `seccompProfile: RuntimeDefault` on both pods; `allowPrivilegeEscalation: false` on Mongo Express |
+| UI access | Basic auth on Mongo Express via Secret-provided credentials |
+| Availability / abuse | CPU and memory requests and limits; readiness and liveness probes |
+| Supply chain | Pinned image tags (`mongo:7.0`, `mongo-express:1.0.2`); verify tags exist before use |
+| AWS permissions | EBS CSI driver uses a dedicated IAM role via IRSA, not node-wide permissions |
+| Change control | CI runs `yamllint` and `kubeconform -strict`; workflow has `contents: read` only |
 
-| Area | Current state | Risk |
-|------|---------------|------|
-| Credentials | Placeholder base64 values in Git | Anyone with repo access can decode them |
-| Network exposure | Mongo Express public on HTTP :8081 | Open admin console to the internet |
-| Transport | No TLS | Credentials and data in cleartext |
-| Images | Unpinned (`latest`) | Non-reproducible, supply-chain risk |
-| Pod hardening | Defaults | Containers may run as root |
-| Resource limits | None | One pod can starve others |
-| Network policy | None | Any pod can reach MongoDB |
-| etcd encryption | Cluster default | Secrets stored base64 in etcd |
-
-## Hardening checklist
+## Open gaps and hardening checklist
 
 ### Secrets
-- [ ] Replace committed values; keep real secrets out of Git
-- [ ] Use AWS Secrets Manager + Secrets Store CSI driver, External Secrets Operator, or Sealed Secrets
-- [ ] Enable KMS envelope encryption for Kubernetes secrets on the cluster
-- [ ] Rotate credentials; use a dedicated app user instead of the root user
+- [ ] Remove demo credentials from Git; use AWS Secrets Manager with External Secrets Operator or Sealed Secrets
+- [ ] Enable KMS envelope encryption for Kubernetes Secrets on the cluster
+- [ ] Rotate credentials; create a least-privilege application user instead of using the root user
+- [ ] Note: with persistence on, changing the Secret does not alter an already-initialized root user
 
 ### Network
-- [ ] Restrict the public Service with `loadBalancerSourceRanges`:
+- [ ] Restrict the public Service:
   ```yaml
   spec:
     type: LoadBalancer
     loadBalancerSourceRanges:
-      - 203.0.113.0/24   # your trusted CIDR
+      - 203.0.113.10/32
   ```
-- [ ] Better: remove public exposure and use `kubectl port-forward`, or place behind an authenticated Ingress
-- [ ] Terminate TLS with an ACM certificate
-- [ ] Add a NetworkPolicy allowing only Mongo Express pods to reach MongoDB on 27017 (requires a CNI that enforces policy, such as the VPC CNI network policy feature or Calico)
-
-### Mongo Express
-- [ ] Override default basic-auth: set `ME_CONFIG_BASICAUTH_USERNAME` and `ME_CONFIG_BASICAUTH_PASSWORD` from a Secret
-- [ ] Consider not running it in production at all; use it for dev/debug only
+- [ ] Better: remove public exposure and use `make port-forward`, or an authenticated Ingress
+- [ ] Terminate TLS with an ACM certificate (AWS Load Balancer Controller + Ingress)
+- [ ] Add a NetworkPolicy allowing only Mongo Express pods to reach MongoDB on 27017 (needs a policy-enforcing CNI, e.g. VPC CNI network policy support or Calico)
 
 ### Workloads
-- [ ] Pin image tags or digests
-- [ ] Set resource requests and limits
-- [ ] Add `securityContext` (`runAsNonRoot`, `allowPrivilegeEscalation: false`, dropped capabilities) where the image supports it
-- [ ] Add readiness and liveness probes
+- [ ] Run MongoDB as non-root where the image and volume ownership allow (`runAsUser: 999`, `fsGroup: 999`)
+- [ ] Drop all Linux capabilities on Mongo Express and set a read-only root filesystem if compatible
+- [ ] Pin images by digest and scan them in CI (e.g. Trivy)
+- [ ] Consider removing Mongo Express in production; use it for dev and debug only
 
 ### AWS
-- [ ] Use least-privilege IAM for the identity running `eksctl`
+- [ ] Least-privilege IAM for the identity running `eksctl`
 - [ ] Restrict the EKS API endpoint (private access or CIDR allow-list)
-- [ ] Enable EKS control plane logging to CloudWatch
-- [ ] Tag all resources for cost and ownership tracking
+- [ ] Enable control plane logging to CloudWatch
+- [ ] Enable scheduled EBS snapshots or `mongodump` to S3 for backups
+- [ ] Tag all resources for cost and ownership
 
 ## Reporting
-
-If you find a security issue in this repository, open a private security advisory on GitHub rather than a public issue.
+Please if you find a security issue in this repository, open a private security advisory on GitHub rather than a public issue.

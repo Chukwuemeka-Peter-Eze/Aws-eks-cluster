@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mongo-app
+  labels:
+    # Reject privileged / hostPath / host-network workloads in this namespace.
+    pod-security.kubernetes.io/enforce: baseline
