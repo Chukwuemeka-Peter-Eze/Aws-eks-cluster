@@ -3,12 +3,14 @@
 # Delete:  eksctl delete cluster -f cluster/eks-cluster.yaml
 #
 # Kubernetes version is intentionally omitted so eksctl uses its current default.
+# To pin, add under metadata:   version: "<supported-version>"
+# Supported versions: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
 apiVersion: eksctl.io/v1alpha5
 kind: ClusterConfig
 
 metadata:
   name: mongo-eks-cluster
-  region: eu-west-1
+  region: eu-west-1  # change to your preferred region (keep REGION in the Makefile in sync)
 
 # OIDC provider is required for IAM Roles for Service Accounts (IRSA).
 iam:
