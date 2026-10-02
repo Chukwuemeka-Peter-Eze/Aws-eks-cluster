@@ -1,0 +1,2 @@
+# Normalise line endings to LF so yamllint does not fail on Windows checkouts.
+* text=auto eol=lf
