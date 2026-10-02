@@ -8,7 +8,7 @@ kind: ClusterConfig
 
 metadata:
   name: mongo-eks-cluster
-  region: eu-west-1 
+  region: eu-west-1
 
 # OIDC provider is required for IAM Roles for Service Accounts (IRSA).
 iam:
